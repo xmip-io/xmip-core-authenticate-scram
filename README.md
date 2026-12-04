@@ -1,6 +1,6 @@
 # xmip-core-authenticate-scram
 
-Authenticate by SCRAM-SHA-256 or SCRAM-SHA-512, both sides. A technology of [xmip-core-authenticate](https://github.com/IlleNilsson/xmip-core-authenticate).
+Authenticate by SCRAM-SHA-256 or SCRAM-SHA-512, both sides. A technology of [xmip-core-authenticate](https://github.com/xmip-io/xmip-core-authenticate).
 
 - **Outward**, `Client` proves a password Xmip holds: its first message, its proof once the server answered, and its check of the server's signature, refusing a server that asks for fewer than 4096 iterations or does not know the password.
 - **Inward**, `ScramAuthenticator` runs the RFC 5802 exchange on the server side against the capability's stored verifiers, the SHA-512 one enrolled beside the SHA-256 one (`CredentialStore::insert_under`).
@@ -14,4 +14,4 @@ The mechanism, `scram`, is declared here (`mechanism()`), by the module that imp
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.

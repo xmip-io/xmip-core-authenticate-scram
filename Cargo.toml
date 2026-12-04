@@ -3,7 +3,7 @@ name = "xmip-core-authenticate-scram"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-authenticate-scram"
+repository = "https://github.com/xmip-io/xmip-core-authenticate-scram"
 description = "Authenticate by SCRAM-SHA-256 or SCRAM-SHA-512, both sides: the client that proves a password it holds, and the RFC 5802 exchange on the server side against the capability's stored verifiers. A xmip-core-authenticate technology."
 publish.workspace = true
 
