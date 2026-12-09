@@ -18,7 +18,7 @@ use authenticate::admit::{Claim, Claiming, Inward, Opening};
 use codec::digest::Sha;
 use identify::Presented;
 
-use crate::message::{ClientFinal, ClientFirst};
+use crate::message::{ClientFinal, ClientFirst, text};
 use crate::server::{PROOF, ScramAuthenticator};
 use crate::{OFFERED, named};
 
@@ -69,14 +69,9 @@ struct Answering {
     nonce: Option<String>,
 }
 
-fn text(response: &[u8]) -> Result<&str, AuthenticateError> {
-    core::str::from_utf8(response)
-        .map_err(|_| AuthenticateError::new("the SCRAM client's message is not UTF-8"))
-}
-
 impl Claiming for Answering {
     fn step(&mut self, response: &[u8]) -> Result<Claim, AuthenticateError> {
-        let message = text(response)?;
+        let message = text(response, "client's")?;
         let Some(user) = &self.user else {
             let first = ClientFirst::parse(message)?;
             if let Some(named) = self
@@ -150,8 +145,7 @@ mod tests {
             };
             let last = client
                 .last(
-                    core::str::from_utf8(&server_first)
-                        .expect("the server-first-message should be text"),
+                    str::from_utf8(&server_first).expect("the server-first-message should be text"),
                 )
                 .expect("the client should prove its password");
             match exchange.step(last.as_bytes()) {

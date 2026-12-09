@@ -18,6 +18,14 @@ use authenticate::AuthenticateError;
 /// acts for another: `n,,`, which a client-final-message echoes as `biws`.
 pub const GS2_HEADER: &str = "n,,";
 
+/// `bytes`, a SCRAM message from the side `whose` names — `client's`,
+/// `server's` — as text.
+pub(crate) fn text<'a>(bytes: &'a [u8], whose: &str) -> Result<&'a str, AuthenticateError> {
+    str::from_utf8(bytes).map_err(|cause| {
+        AuthenticateError::new(format!("the SCRAM {whose} message is not UTF-8: {cause}"))
+    })
+}
+
 /// A username as SCRAM writes it: `,` as `=2C`, `=` as `=3D`; borrowed
 /// where it holds neither.
 #[must_use]
@@ -25,7 +33,7 @@ pub fn escape(name: &str) -> Cow<'_, str> {
     if !name.contains([',', '=']) {
         return Cow::Borrowed(name);
     }
-    let mut escaped = String::with_capacity(name.len() + 4);
+    let mut escaped = String::with_capacity(name.len().saturating_add(4));
     for character in name.chars() {
         match character {
             '=' => escaped.push_str("=3D"),
@@ -38,20 +46,19 @@ pub fn escape(name: &str) -> Cow<'_, str> {
 
 /// Undo RFC 5802's escaping of a username.
 fn unescape(name: &str) -> Result<String, AuthenticateError> {
+    let escapes_nothing =
+        || AuthenticateError::new("the SCRAM username has an '=' that escapes nothing");
     let mut out = String::with_capacity(name.len());
     let mut rest = name;
-    while let Some(at) = rest.find('=') {
-        out.push_str(&rest[..at]);
-        match rest.get(at..at + 3) {
-            Some("=2C") => out.push(','),
-            Some("=3D") => out.push('='),
-            _ => {
-                return Err(AuthenticateError::new(
-                    "the SCRAM username has an '=' that escapes nothing",
-                ));
-            }
-        }
-        rest = &rest[at + 3..];
+    while let Some((before, after)) = rest.split_once('=') {
+        out.push_str(before);
+        let (code, after) = after.split_at_checked(2).ok_or_else(escapes_nothing)?;
+        out.push(match code {
+            "2C" => ',',
+            "3D" => '=',
+            _ => return Err(escapes_nothing()),
+        });
+        rest = after;
     }
     out.push_str(rest);
     Ok(out)
@@ -72,7 +79,7 @@ fn attribute<'a>(
 /// `text` decoded from base 64, `what` naming it where it is not.
 fn decoded(text: &str, what: &str) -> Result<Vec<u8>, AuthenticateError> {
     codec::base64::decode(text)
-        .map_err(|_| AuthenticateError::new(format!("the SCRAM {what} is not base64")))
+        .map_err(|cause| AuthenticateError::new(format!("the SCRAM {what} is not base64: {cause}")))
 }
 
 /// The client-first-message.
@@ -176,8 +183,10 @@ impl ServerFirst {
         let nonce = attribute(attributes.next(), 'r', of)?;
         let salt = decoded(attribute(attributes.next(), 's', of)?, "salt")?;
         let iterations = attribute(attributes.next(), 'i', of)?
-            .parse()
-            .map_err(|_| AuthenticateError::new("the SCRAM iteration count is not a count"))?;
+            .parse::<u32>()
+            .map_err(|cause| {
+                AuthenticateError::new(format!("the SCRAM iteration count is not a count: {cause}"))
+            })?;
         Ok(Self {
             nonce: nonce.to_string(),
             salt,

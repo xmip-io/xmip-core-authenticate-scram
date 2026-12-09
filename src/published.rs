@@ -4,19 +4,19 @@ use codec::digest::Sha;
 
 /// A published or computed exchange: the client's nonce, the server's
 /// first message, the client's last and the server's.
-pub struct Exchange {
-    pub sha: Sha,
-    pub nonce: &'static str,
-    pub server_first: &'static str,
-    pub client_final: &'static str,
-    pub server_final: &'static str,
+pub(crate) struct Exchange {
+    pub(crate) sha: Sha,
+    pub(crate) nonce: &'static str,
+    pub(crate) server_first: &'static str,
+    pub(crate) client_final: &'static str,
+    pub(crate) server_final: &'static str,
 }
 
 /// RFC 5802 section 5's SCRAM-SHA-1 exchange and RFC 7677 section 3's
 /// SCRAM-SHA-256 one, user "user" and password "pencil"; and the same
 /// SCRAM-SHA-512 exchange over RFC 7677's nonces and salt, as .NET's own
 /// PBKDF2 and HMAC compute it (no RFC publishes one).
-pub const EXCHANGES: [Exchange; 3] = [
+pub(crate) const EXCHANGES: [Exchange; 3] = [
     Exchange {
         sha: Sha::Sha1,
         nonce: "fyko+d2lbbFgONRv9qkxdawL",

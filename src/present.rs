@@ -16,6 +16,7 @@ use codec::digest::Sha;
 use xcore::{Mechanism, SecretKind};
 
 use crate::client::Client;
+use crate::message::text;
 
 /// SCRAM-SHA-512, Kafka's stronger.
 pub const SHA_512: Form = Form::new(Frame::Sasl, "SCRAM-SHA-512");
@@ -83,12 +84,6 @@ struct Proving {
     next: Next,
 }
 
-/// `challenge`, a SCRAM message, as text.
-fn text(challenge: &[u8]) -> Result<&str, AuthenticateError> {
-    core::str::from_utf8(challenge)
-        .map_err(|_| AuthenticateError::new("the SCRAM server's message is not UTF-8"))
-}
-
 impl Exchange for Proving {
     fn step(&mut self, challenge: &[u8]) -> Result<Step, AuthenticateError> {
         match self.next {
@@ -97,12 +92,12 @@ impl Exchange for Proving {
                 Ok(Step::Send(Said::from(self.client.first())))
             }
             Next::Last => {
-                let last = self.client.last(text(challenge)?)?;
+                let last = self.client.last(text(challenge, "server's")?)?;
                 self.next = Next::Check;
                 Ok(Step::Send(Said::from(last)))
             }
             Next::Check => {
-                self.client.verify(text(challenge)?)?;
+                self.client.verify(text(challenge, "server's")?)?;
                 self.next = Next::Done;
                 Ok(Step::Done)
             }
@@ -117,6 +112,7 @@ mod tests {
     use crate::ScramAuthenticator;
     use crate::message::ClientFinal;
     use authenticate::store::CredentialStore;
+    use std::assert_matches;
     use xcore::{Secret, SecretName};
 
     fn password(value: &str) -> Secret {
@@ -169,12 +165,12 @@ mod tests {
             let signed = server
                 .server_final(&nonce)
                 .expect("a proven exchange should be signed");
-            assert!(matches!(
+            assert_matches!(
                 proving
                     .step(signed.as_bytes())
                     .expect("the server's signature should check"),
                 Step::Done
-            ));
+            );
         }
     }
 

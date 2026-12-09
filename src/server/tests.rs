@@ -202,12 +202,10 @@ fn a_missing_proof_and_another_mechanism_are_refused_by_name() {
 #[test]
 fn the_oldest_open_exchange_makes_room_for_the_newest() {
     let verifier = published();
-    let mut count = 0_usize;
-    while count <= MOST_OPEN {
+    for count in 0..=MOST_OPEN {
         verifier
             .server_first(&format!("n,,n=user,r=client{count}-"))
             .expect("the client-first-message should be answered");
-        count += 1;
     }
     let exchanges = verifier.exchanges();
     assert_eq!(exchanges.open.len(), MOST_OPEN);
@@ -221,4 +219,5 @@ fn the_oldest_open_exchange_makes_room_for_the_newest() {
             .open
             .contains_key(&format!("client1-{SERVER_NONCE}"))
     );
+    drop(exchanges);
 }

@@ -63,7 +63,7 @@ struct Exchanges {
 
 impl Exchanges {
     fn next(&mut self) -> u64 {
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
         self.sequence
     }
 }
@@ -181,6 +181,7 @@ impl ScramAuthenticator {
                 verifier,
             },
         );
+        drop(exchanges);
         Ok(server_first)
     }
 
@@ -250,6 +251,7 @@ impl Authenticator for ScramAuthenticator {
         exchanges
             .proven
             .insert(last.nonce, (proven, codec::base64::encode(&signed)));
+        drop(exchanges);
         Ok(Verified::Proven)
     }
 }

@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's bytes and text are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Authenticate by SCRAM-SHA-256 or SCRAM-SHA-512, both sides: the client
 //! that proves a password it holds, and the server that checks a proof
@@ -158,7 +161,8 @@ mod tests {
             let signed = signature(sha, &server_key(sha, &salted), &said);
             let expected = format!("v={}", codec::base64::encode(&signed));
             assert_eq!(expected, exchange.server_final);
-            assert!(recovered(sha, &stored, &said, &last.proof[1..]).is_none());
+            let short = last.proof.get(1..).unwrap_or_default();
+            assert!(recovered(sha, &stored, &said, short).is_none());
         }
     }
 }
