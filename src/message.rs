@@ -10,16 +10,30 @@
 //! server-final-message is `v=<base64 ServerSignature>`, or `e=<error>`. A
 //! username writes `,` as `=2C` and `=` as `=3D`.
 
+use std::borrow::Cow;
+
 use authenticate::AuthenticateError;
 
 /// The GS2 header of a client that neither asks for channel binding nor
 /// acts for another: `n,,`, which a client-final-message echoes as `biws`.
 pub const GS2_HEADER: &str = "n,,";
 
-/// A username as SCRAM writes it: `,` as `=2C`, `=` as `=3D`.
+/// A username as SCRAM writes it: `,` as `=2C`, `=` as `=3D`; borrowed
+/// where it holds neither.
 #[must_use]
-pub fn escape(name: &str) -> String {
-    name.replace('=', "=3D").replace(',', "=2C")
+pub fn escape(name: &str) -> Cow<'_, str> {
+    if !name.contains([',', '=']) {
+        return Cow::Borrowed(name);
+    }
+    let mut escaped = String::with_capacity(name.len() + 4);
+    for character in name.chars() {
+        match character {
+            '=' => escaped.push_str("=3D"),
+            ',' => escaped.push_str("=2C"),
+            other => escaped.push(other),
+        }
+    }
+    Cow::Owned(escaped)
 }
 
 /// Undo RFC 5802's escaping of a username.
@@ -239,13 +253,15 @@ mod tests {
 
     #[test]
     fn a_client_first_message_yields_its_header_its_bare_part_and_the_username() {
-        let read = ClientFirst::parse("n,,n=user,r=rOprNGfwEbeRWgbNEkqO").expect("read");
+        let read = ClientFirst::parse("n,,n=user,r=rOprNGfwEbeRWgbNEkqO")
+            .expect("the message should read");
         assert_eq!(read.gs2_header, GS2_HEADER);
         assert_eq!(read.bare, "n=user,r=rOprNGfwEbeRWgbNEkqO");
         assert_eq!(read.username, "user");
         assert_eq!(read.nonce, "rOprNGfwEbeRWgbNEkqO");
 
-        let escaped = ClientFirst::parse("y,a=admin,n=a=2Cb=3Dc,r=abc,x=ext").expect("read");
+        let escaped = ClientFirst::parse("y,a=admin,n=a=2Cb=3Dc,r=abc,x=ext")
+            .expect("the message should read");
         assert_eq!(escaped.gs2_header, "y,a=admin,");
         assert_eq!(escaped.username, "a,b=c");
         assert_eq!(escape(&escaped.username), "a=2Cb=3Dc");
@@ -254,7 +270,11 @@ mod tests {
 
     #[test]
     fn what_xmip_does_not_offer_is_refused_by_name() {
-        let refused = |message: &str| ClientFirst::parse(message).expect_err("refused").message;
+        let refused = |message: &str| {
+            ClientFirst::parse(message)
+                .expect_err("the message should be refused")
+                .message
+        };
         assert!(refused("p=tls-unique,,n=user,r=abc").contains("channel binding"));
         assert!(refused("n,,m=ext,n=user,r=abc").contains("mandatory"));
         assert!(refused("n=user,r=abc").contains("channel-binding flag"));
@@ -268,10 +288,14 @@ mod tests {
     fn a_server_first_message_is_written_as_it_is_read() {
         let written = ServerFirst::write("abc", b"salt", 4096);
         assert_eq!(written, "r=abc,s=c2FsdA==,i=4096");
-        let read = ServerFirst::parse(&written).expect("read");
+        let read = ServerFirst::parse(&written).expect("the message should read");
         assert_eq!((read.nonce.as_str(), read.iterations), ("abc", 4096));
         assert_eq!(read.salt, b"salt");
-        let refused = |message: &str| ServerFirst::parse(message).expect_err("refused").message;
+        let refused = |message: &str| {
+            ServerFirst::parse(message)
+                .expect_err("the message should be refused")
+                .message
+        };
         assert!(refused("m=ext,r=abc,s=c2FsdA==,i=1").contains("mandatory"));
         assert!(refused("r=abc,s=***,i=1").contains("not base64"));
         assert!(refused("r=abc,s=c2FsdA==,i=many").contains("not a count"));
@@ -280,13 +304,17 @@ mod tests {
 
     #[test]
     fn a_client_final_message_yields_what_the_proof_was_computed_over() {
-        let read = ClientFinal::parse("c=biws,r=abcdef,p=AQID").expect("read");
+        let read = ClientFinal::parse("c=biws,r=abcdef,p=AQID").expect("the message should read");
         assert_eq!(read.binding, GS2_HEADER.as_bytes());
         assert_eq!(read.nonce, "abcdef");
         assert_eq!(read.without_proof, "c=biws,r=abcdef");
         assert_eq!(read.proof, [1, 2, 3]);
 
-        let refused = |message: &str| ClientFinal::parse(message).expect_err("refused").message;
+        let refused = |message: &str| {
+            ClientFinal::parse(message)
+                .expect_err("the message should be refused")
+                .message
+        };
         assert!(refused("c=biws,r=abcdef").contains("does not end with a proof"));
         assert!(refused("r=abcdef,p=AQID").contains("no 'c='"));
         assert!(refused("c=biws,r=abcdef,p=***").contains("not base64"));
@@ -295,11 +323,11 @@ mod tests {
     #[test]
     fn a_server_final_message_is_a_signature_or_an_error() {
         assert_eq!(
-            ServerFinal::parse("v=AQID").expect("read"),
+            ServerFinal::parse("v=AQID").expect("the message should read"),
             ServerFinal::Verifier(vec![1, 2, 3])
         );
         assert_eq!(
-            ServerFinal::parse("e=invalid-proof").expect("read"),
+            ServerFinal::parse("e=invalid-proof").expect("the message should read"),
             ServerFinal::Error("invalid-proof".to_string())
         );
         assert!(ServerFinal::parse("x=1").is_err());

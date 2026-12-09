@@ -120,13 +120,17 @@ mod tests {
     use xcore::{Secret, SecretName};
 
     fn password(value: &str) -> Secret {
-        let name = SecretName::new("party-x.sasl").expect("a name");
-        Secret::new(name, SecretKind::Password, value.as_bytes().to_vec()).expect("a secret")
+        let name = SecretName::new("party-x.sasl").expect("the secret's name should be valid");
+        Secret::new(name, SecretKind::Password, value.as_bytes().to_vec())
+            .expect("the password should make a secret")
     }
 
     fn sent(step: Step) -> String {
         match step {
-            Step::Send(said) => said.text().expect("text").to_string(),
+            Step::Send(said) => said
+                .text()
+                .expect("a SCRAM message should be text")
+                .to_string(),
             Step::Done => panic!("something to send"),
         }
     }
@@ -141,17 +145,34 @@ mod tests {
         for (form, sha) in [(SHA_512, Sha::Sha512), (SHA_256, Sha::Sha256)] {
             let mut proving = ScramPresenter
                 .present(Identity::new("orders", &secret), form, &Channel::clear())
-                .expect("presented");
-            let first = sent(proving.step(&[]).expect("first"));
-            let server_first = server.server_first_under(sha, &first).expect("answered");
-            let last = sent(proving.step(server_first.as_bytes()).expect("last"));
+                .expect("the password should be presented by SCRAM");
+            let first = sent(
+                proving
+                    .step(&[])
+                    .expect("the client-first-message should go"),
+            );
+            let server_first = server
+                .server_first_under(sha, &first)
+                .expect("the server should answer the client-first-message");
+            let last = sent(
+                proving
+                    .step(server_first.as_bytes())
+                    .expect("the server-first-message should be answered"),
+            );
             let claim = identify::Presented::passed(crate::mechanism(), "orders")
                 .with_proof(crate::PROOF, &last);
-            authenticate::Authenticator::verify(&server, &claim).expect("proven");
-            let nonce = ClientFinal::parse(&last).expect("read").nonce;
-            let signed = server.server_final(&nonce).expect("signed");
+            authenticate::Authenticator::verify(&server, &claim)
+                .expect("the server should check the proof");
+            let nonce = ClientFinal::parse(&last)
+                .expect("the client-final-message should read")
+                .nonce;
+            let signed = server
+                .server_final(&nonce)
+                .expect("a proven exchange should be signed");
             assert!(matches!(
-                proving.step(signed.as_bytes()).expect("checked"),
+                proving
+                    .step(signed.as_bytes())
+                    .expect("the server's signature should check"),
                 Step::Done
             ));
         }
@@ -163,14 +184,25 @@ mod tests {
         let tls = Channel::protected();
         let mut proving = ScramPresenter
             .present(Identity::new("orders", &secret), SHA_256, &tls)
-            .expect("presented");
-        let first = sent(proving.step(&[]).expect("first"));
-        let nonce = first.rsplit_once("r=").expect("a nonce").1;
+            .expect("the password should be presented by SCRAM");
+        let first = sent(
+            proving
+                .step(&[])
+                .expect("the client-first-message should go"),
+        );
+        let nonce = first
+            .rsplit_once("r=")
+            .expect("the client-first-message should carry a nonce")
+            .1;
         let server_first = format!("r={nonce}server,s=c2FsdA==,i=4096");
-        sent(proving.step(server_first.as_bytes()).expect("last"));
+        sent(
+            proving
+                .step(server_first.as_bytes())
+                .expect("the server-first-message should be answered"),
+        );
         let forged = proving
             .step(b"v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-            .expect_err("forged");
+            .expect_err("a server that did not know the password should be refused");
         assert!(
             forged.message.contains("does not know the password"),
             "{forged}"
@@ -180,12 +212,12 @@ mod tests {
         let refused = ScramPresenter
             .present(Identity::new("orders", &secret), plain, &tls)
             .err()
-            .expect("refused");
+            .expect("another form should be refused");
         assert!(refused.message.contains("scram"), "{refused}");
         let nobody = ScramPresenter
             .present(Identity::new("", &secret), SHA_256, &tls)
             .err()
-            .expect("refused");
+            .expect("a password for no user should be refused");
         assert!(nobody.message.contains("party-x.sasl"), "{nobody}");
         assert!(!nobody.message.contains("pencil"), "never the secret");
     }
