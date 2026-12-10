@@ -10,34 +10,55 @@
 //! server-final-message is `v=<base64 ServerSignature>`, or `e=<error>`. A
 //! username writes `,` as `=2C` and `=` as `=3D`.
 
+use std::borrow::Cow;
+
 use authenticate::AuthenticateError;
 
 /// The GS2 header of a client that neither asks for channel binding nor
 /// acts for another: `n,,`, which a client-final-message echoes as `biws`.
 pub const GS2_HEADER: &str = "n,,";
 
-/// A username as SCRAM writes it: `,` as `=2C`, `=` as `=3D`.
+/// `bytes`, a SCRAM message from the side `whose` names — `client's`,
+/// `server's` — as text.
+pub(crate) fn text<'a>(bytes: &'a [u8], whose: &str) -> Result<&'a str, AuthenticateError> {
+    str::from_utf8(bytes).map_err(|cause| {
+        AuthenticateError::new(format!("the SCRAM {whose} message is not UTF-8: {cause}"))
+    })
+}
+
+/// A username as SCRAM writes it: `,` as `=2C`, `=` as `=3D`; borrowed
+/// where it holds neither.
 #[must_use]
-pub fn escape(name: &str) -> String {
-    name.replace('=', "=3D").replace(',', "=2C")
+pub fn escape(name: &str) -> Cow<'_, str> {
+    if !name.contains([',', '=']) {
+        return Cow::Borrowed(name);
+    }
+    let mut escaped = String::with_capacity(name.len().saturating_add(4));
+    for character in name.chars() {
+        match character {
+            '=' => escaped.push_str("=3D"),
+            ',' => escaped.push_str("=2C"),
+            other => escaped.push(other),
+        }
+    }
+    Cow::Owned(escaped)
 }
 
 /// Undo RFC 5802's escaping of a username.
 fn unescape(name: &str) -> Result<String, AuthenticateError> {
+    let escapes_nothing =
+        || AuthenticateError::new("the SCRAM username has an '=' that escapes nothing");
     let mut out = String::with_capacity(name.len());
     let mut rest = name;
-    while let Some(at) = rest.find('=') {
-        out.push_str(&rest[..at]);
-        match rest.get(at..at + 3) {
-            Some("=2C") => out.push(','),
-            Some("=3D") => out.push('='),
-            _ => {
-                return Err(AuthenticateError::new(
-                    "the SCRAM username has an '=' that escapes nothing",
-                ));
-            }
-        }
-        rest = &rest[at + 3..];
+    while let Some((before, after)) = rest.split_once('=') {
+        out.push_str(before);
+        let (code, after) = after.split_at_checked(2).ok_or_else(escapes_nothing)?;
+        out.push(match code {
+            "2C" => ',',
+            "3D" => '=',
+            _ => return Err(escapes_nothing()),
+        });
+        rest = after;
     }
     out.push_str(rest);
     Ok(out)
@@ -58,7 +79,7 @@ fn attribute<'a>(
 /// `text` decoded from base 64, `what` naming it where it is not.
 fn decoded(text: &str, what: &str) -> Result<Vec<u8>, AuthenticateError> {
     codec::base64::decode(text)
-        .map_err(|_| AuthenticateError::new(format!("the SCRAM {what} is not base64")))
+        .map_err(|cause| AuthenticateError::new(format!("the SCRAM {what} is not base64: {cause}")))
 }
 
 /// The client-first-message.
@@ -162,8 +183,10 @@ impl ServerFirst {
         let nonce = attribute(attributes.next(), 'r', of)?;
         let salt = decoded(attribute(attributes.next(), 's', of)?, "salt")?;
         let iterations = attribute(attributes.next(), 'i', of)?
-            .parse()
-            .map_err(|_| AuthenticateError::new("the SCRAM iteration count is not a count"))?;
+            .parse::<u32>()
+            .map_err(|cause| {
+                AuthenticateError::new(format!("the SCRAM iteration count is not a count: {cause}"))
+            })?;
         Ok(Self {
             nonce: nonce.to_string(),
             salt,
@@ -239,13 +262,15 @@ mod tests {
 
     #[test]
     fn a_client_first_message_yields_its_header_its_bare_part_and_the_username() {
-        let read = ClientFirst::parse("n,,n=user,r=rOprNGfwEbeRWgbNEkqO").expect("read");
+        let read = ClientFirst::parse("n,,n=user,r=rOprNGfwEbeRWgbNEkqO")
+            .expect("the message should read");
         assert_eq!(read.gs2_header, GS2_HEADER);
         assert_eq!(read.bare, "n=user,r=rOprNGfwEbeRWgbNEkqO");
         assert_eq!(read.username, "user");
         assert_eq!(read.nonce, "rOprNGfwEbeRWgbNEkqO");
 
-        let escaped = ClientFirst::parse("y,a=admin,n=a=2Cb=3Dc,r=abc,x=ext").expect("read");
+        let escaped = ClientFirst::parse("y,a=admin,n=a=2Cb=3Dc,r=abc,x=ext")
+            .expect("the message should read");
         assert_eq!(escaped.gs2_header, "y,a=admin,");
         assert_eq!(escaped.username, "a,b=c");
         assert_eq!(escape(&escaped.username), "a=2Cb=3Dc");
@@ -254,7 +279,11 @@ mod tests {
 
     #[test]
     fn what_xmip_does_not_offer_is_refused_by_name() {
-        let refused = |message: &str| ClientFirst::parse(message).expect_err("refused").message;
+        let refused = |message: &str| {
+            ClientFirst::parse(message)
+                .expect_err("the message should be refused")
+                .message
+        };
         assert!(refused("p=tls-unique,,n=user,r=abc").contains("channel binding"));
         assert!(refused("n,,m=ext,n=user,r=abc").contains("mandatory"));
         assert!(refused("n=user,r=abc").contains("channel-binding flag"));
@@ -268,10 +297,14 @@ mod tests {
     fn a_server_first_message_is_written_as_it_is_read() {
         let written = ServerFirst::write("abc", b"salt", 4096);
         assert_eq!(written, "r=abc,s=c2FsdA==,i=4096");
-        let read = ServerFirst::parse(&written).expect("read");
+        let read = ServerFirst::parse(&written).expect("the message should read");
         assert_eq!((read.nonce.as_str(), read.iterations), ("abc", 4096));
         assert_eq!(read.salt, b"salt");
-        let refused = |message: &str| ServerFirst::parse(message).expect_err("refused").message;
+        let refused = |message: &str| {
+            ServerFirst::parse(message)
+                .expect_err("the message should be refused")
+                .message
+        };
         assert!(refused("m=ext,r=abc,s=c2FsdA==,i=1").contains("mandatory"));
         assert!(refused("r=abc,s=***,i=1").contains("not base64"));
         assert!(refused("r=abc,s=c2FsdA==,i=many").contains("not a count"));
@@ -280,13 +313,17 @@ mod tests {
 
     #[test]
     fn a_client_final_message_yields_what_the_proof_was_computed_over() {
-        let read = ClientFinal::parse("c=biws,r=abcdef,p=AQID").expect("read");
+        let read = ClientFinal::parse("c=biws,r=abcdef,p=AQID").expect("the message should read");
         assert_eq!(read.binding, GS2_HEADER.as_bytes());
         assert_eq!(read.nonce, "abcdef");
         assert_eq!(read.without_proof, "c=biws,r=abcdef");
         assert_eq!(read.proof, [1, 2, 3]);
 
-        let refused = |message: &str| ClientFinal::parse(message).expect_err("refused").message;
+        let refused = |message: &str| {
+            ClientFinal::parse(message)
+                .expect_err("the message should be refused")
+                .message
+        };
         assert!(refused("c=biws,r=abcdef").contains("does not end with a proof"));
         assert!(refused("r=abcdef,p=AQID").contains("no 'c='"));
         assert!(refused("c=biws,r=abcdef,p=***").contains("not base64"));
@@ -295,11 +332,11 @@ mod tests {
     #[test]
     fn a_server_final_message_is_a_signature_or_an_error() {
         assert_eq!(
-            ServerFinal::parse("v=AQID").expect("read"),
+            ServerFinal::parse("v=AQID").expect("the message should read"),
             ServerFinal::Verifier(vec![1, 2, 3])
         );
         assert_eq!(
-            ServerFinal::parse("e=invalid-proof").expect("read"),
+            ServerFinal::parse("e=invalid-proof").expect("the message should read"),
             ServerFinal::Error("invalid-proof".to_string())
         );
         assert!(ServerFinal::parse("x=1").is_err());

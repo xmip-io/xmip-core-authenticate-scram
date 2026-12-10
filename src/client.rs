@@ -45,11 +45,11 @@ impl Client {
     /// `user` proving `password` by `sha`, under a nonce of 24 bytes from
     /// the operating system's random source.
     #[must_use]
-    pub fn new(sha: Sha, user: &str, password: &str) -> Self {
+    pub fn new(sha: Sha, user: impl Into<String>, password: impl Into<String>) -> Self {
         Self {
             sha,
-            user: user.to_string(),
-            password: password.to_string(),
+            user: user.into(),
+            password: password.into(),
             nonce: codec::base64::encode(&codec::random::array::<24>()),
             expected: None,
         }
@@ -157,9 +157,13 @@ mod tests {
                 client.verify(exchange.server_final).is_err(),
                 "{mechanism}: early"
             );
-            let last = client.last(exchange.server_first).expect(&mechanism);
+            let last = client
+                .last(exchange.server_first)
+                .expect("the published server-first-message should be answered");
             assert_eq!(last, exchange.client_final, "{mechanism}");
-            client.verify(exchange.server_final).expect(&mechanism);
+            client
+                .verify(exchange.server_final)
+                .expect("the published server signature should verify");
         }
     }
 
@@ -167,13 +171,19 @@ mod tests {
     fn a_server_that_does_not_know_the_password_or_asks_too_little_is_refused() {
         let exchange = &EXCHANGES[1];
         let mut client = Client::new(Sha::Sha256, "user", "pen").with_nonce(exchange.nonce);
-        client.last(exchange.server_first).expect("answered");
-        let forged = client.verify(exchange.server_final).expect_err("forged");
+        client
+            .last(exchange.server_first)
+            .expect("the server-first-message should be answered");
+        let forged = client
+            .verify(exchange.server_final)
+            .expect_err("a server that does not know the password should be refused");
         assert!(
             forged.message.contains("does not know the password"),
             "{forged}"
         );
-        let refused = client.verify("e=invalid-proof").expect_err("refused");
+        let refused = client
+            .verify("e=invalid-proof")
+            .expect_err("a server's error should be refused");
         assert!(refused.message.contains("invalid-proof"), "{refused}");
 
         let weak = "r=rOprNGfwEbeRWgbNEkqOserver,s=QSXCR+Q6sek8bf92,i=4095";
@@ -181,7 +191,7 @@ mod tests {
         assert!(
             client
                 .last(weak)
-                .expect_err("weak")
+                .expect_err("too few iterations should be refused")
                 .message
                 .contains("4095 iterations")
         );
@@ -189,7 +199,7 @@ mod tests {
         assert!(
             client
                 .last(foreign)
-                .expect_err("foreign")
+                .expect_err("a nonce that does not extend the client's should be refused")
                 .message
                 .contains("nonce")
         );

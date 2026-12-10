@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's bytes and text are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Authenticate by SCRAM-SHA-256 or SCRAM-SHA-512, both sides: the client
 //! that proves a password it holds, and the server that checks a proof
@@ -81,7 +84,8 @@ pub fn mechanism_name(sha: Sha) -> String {
 /// The hash of the offered mechanism `name`, exactly as a server lists it.
 #[must_use]
 pub fn named(name: &str) -> Option<Sha> {
-    OFFERED.into_iter().find(|sha| mechanism_name(*sha) == name)
+    let hash = name.strip_prefix("SCRAM-")?;
+    OFFERED.into_iter().find(|sha| sha.name() == hash)
 }
 
 /// The `AuthMessage`: the client-first-message-bare, the
@@ -142,19 +146,23 @@ mod tests {
     fn a_server_checks_the_published_proofs_with_the_same_keys() {
         for exchange in published::EXCHANGES {
             let sha = exchange.sha;
-            let first = ServerFirst::parse(exchange.server_first).expect("server-first");
+            let first = ServerFirst::parse(exchange.server_first)
+                .expect("the published server-first-message should read");
             let salted = salted_password_under(sha, b"pencil", &first.salt, first.iterations);
             let stored = sha.digest(&client_key(sha, &salted));
-            let last = ClientFinal::parse(exchange.client_final).expect("client-final");
+            let last = ClientFinal::parse(exchange.client_final)
+                .expect("the published client-final-message should read");
             let bare = format!("n=user,r={}", exchange.nonce);
             let said = auth_message(&bare, exchange.server_first, &last.without_proof);
-            let key = recovered(sha, &stored, &said, &last.proof).expect("its length");
+            let key = recovered(sha, &stored, &said, &last.proof)
+                .expect("the published proof should be the hash's length");
             assert_eq!(sha.digest(&key), stored, "{}", sha.name());
             assert_eq!(proof(sha, &key, &said), last.proof, "{}", sha.name());
             let signed = signature(sha, &server_key(sha, &salted), &said);
             let expected = format!("v={}", codec::base64::encode(&signed));
             assert_eq!(expected, exchange.server_final);
-            assert!(recovered(sha, &stored, &said, &last.proof[1..]).is_none());
+            let short = last.proof.get(1..).unwrap_or_default();
+            assert!(recovered(sha, &stored, &said, short).is_none());
         }
     }
 }

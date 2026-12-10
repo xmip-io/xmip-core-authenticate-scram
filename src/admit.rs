@@ -18,7 +18,7 @@ use authenticate::admit::{Claim, Claiming, Inward, Opening};
 use codec::digest::Sha;
 use identify::Presented;
 
-use crate::message::{ClientFinal, ClientFirst};
+use crate::message::{ClientFinal, ClientFirst, text};
 use crate::server::{PROOF, ScramAuthenticator};
 use crate::{OFFERED, named};
 
@@ -27,7 +27,7 @@ const NAMES: [&str; 2] = ["SCRAM-SHA-256", "SCRAM-SHA-512"];
 
 /// SCRAM's inward side over `server`, which the gates check the claim with
 /// too.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ScramInward {
     server: Arc<ScramAuthenticator>,
 }
@@ -69,14 +69,9 @@ struct Answering {
     nonce: Option<String>,
 }
 
-fn text(response: &[u8]) -> Result<&str, AuthenticateError> {
-    core::str::from_utf8(response)
-        .map_err(|_| AuthenticateError::new("the SCRAM client's message is not UTF-8"))
-}
-
 impl Claiming for Answering {
     fn step(&mut self, response: &[u8]) -> Result<Claim, AuthenticateError> {
-        let message = text(response)?;
+        let message = text(response, "client's")?;
         let Some(user) = &self.user else {
             let first = ClientFirst::parse(message)?;
             if let Some(named) = self
@@ -140,20 +135,27 @@ mod tests {
             ("SCRAM-SHA-256", "pencil", true),
             ("SCRAM-SHA-256", "pen", false),
         ] {
-            let sha = named(name).expect("offered");
+            let sha = named(name).expect("the mechanism should be offered");
             let mut client = Client::new(sha, "orders", password);
-            let mut exchange = admit.exchange(name, &SASL).expect("offered");
+            let mut exchange = admit
+                .exchange(name, &SASL)
+                .expect("the mechanism should be offered");
             let Answer::Challenge(server_first) = exchange.step(client.first().as_bytes()) else {
                 panic!("a challenge");
             };
             let last = client
-                .last(core::str::from_utf8(&server_first).expect("text"))
-                .expect("proved");
+                .last(
+                    str::from_utf8(&server_first).expect("the server-first-message should be text"),
+                )
+                .expect("the client should prove its password");
             match exchange.step(last.as_bytes()) {
                 Answer::Admitted { user, last } if proven => {
                     assert_eq!(user, "orders");
-                    let signed = String::from_utf8(last).expect("text");
-                    client.verify(&signed).expect("the node knew the verifier");
+                    let signed =
+                        String::from_utf8(last).expect("the server-final-message should be text");
+                    client
+                        .verify(&signed)
+                        .expect("the node's signature should show it knew the verifier");
                 }
                 Answer::Refused(why) if !proven => assert!(why.contains("Refused"), "{why}"),
                 answer => panic!("{name} {password}: {answer:?}"),
@@ -164,7 +166,9 @@ mod tests {
             "offered to nobody"
         );
         let opening = SASL.for_user("invoices");
-        let mut exchange = admit.exchange("SCRAM-SHA-256", &opening).expect("offered");
+        let mut exchange = admit
+            .exchange("SCRAM-SHA-256", &opening)
+            .expect("the mechanism should be offered");
         let first = Client::new(Sha::Sha256, "orders", "pencil").first();
         let Answer::Refused(why) = exchange.step(first.as_bytes()) else {
             panic!("refused");

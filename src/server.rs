@@ -23,6 +23,7 @@ use codec::random;
 use context::Verified;
 use identify::Presented;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 use xcore::Mechanism;
 use xcore::lock::Locked;
@@ -62,7 +63,7 @@ struct Exchanges {
 
 impl Exchanges {
     fn next(&mut self) -> u64 {
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
         self.sequence
     }
 }
@@ -87,6 +88,16 @@ pub struct ScramAuthenticator {
     nonces: NonceSource,
     decoy: [u8; 16],
     exchanges: Mutex<Exchanges>,
+}
+
+/// The iterations alone: the verifiers and the decoy are secret, and the
+/// exchanges are its own.
+impl fmt::Debug for ScramAuthenticator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScramAuthenticator")
+            .field("iterations", &self.store.iterations())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ScramAuthenticator {
@@ -143,15 +154,17 @@ impl ScramAuthenticator {
         let first = ClientFirst::parse(client_first)?;
         let nonce = format!("{}{}", first.nonce, (self.nonces)());
         let verifier = self.store.verifier_under(sha, &first.username).cloned();
+        let decoy;
         let (salt, iterations) = if let Some(held) = &verifier {
-            (held.salt().to_vec(), held.iterations())
+            (held.salt(), held.iterations())
         } else {
-            let mut seed = self.decoy.to_vec();
-            seed.extend_from_slice(first.username.as_bytes());
-            let salt = codec::digest::sha256(&seed)[..16].to_vec();
-            (salt, self.store.iterations())
+            let mut seed = codec::digest::Sha256::new();
+            seed.update(&self.decoy);
+            seed.update(first.username.as_bytes());
+            decoy = seed.finish();
+            (&decoy[..16], self.store.iterations())
         };
-        let server_first = ServerFirst::write(&nonce, &salt, iterations);
+        let server_first = ServerFirst::write(&nonce, salt, iterations);
 
         let mut exchanges = self.exchanges();
         make_room(&mut exchanges.open, |exchange| exchange.opened);
@@ -168,6 +181,7 @@ impl ScramAuthenticator {
                 verifier,
             },
         );
+        drop(exchanges);
         Ok(server_first)
     }
 
@@ -237,6 +251,7 @@ impl Authenticator for ScramAuthenticator {
         exchanges
             .proven
             .insert(last.nonce, (proven, codec::base64::encode(&signed)));
+        drop(exchanges);
         Ok(Verified::Proven)
     }
 }
